@@ -1,81 +1,100 @@
 import React, { useState, useMemo } from 'react';
-import { Position, Candidate, VoteRecord, ElectionConfig } from './types';
-import { 
-  BarChart3, 
-  Users, 
-  RotateCcw, 
-  Download, 
-  Search, 
-  Check, 
-  ArrowLeft, 
-  Plus, 
-  Edit3, 
-  X, 
-  Save, 
+import {
+  Position,
+  Party,
+  Candidate,
+  VoteRecord,
+  ElectionConfig,
+  DEFAULT_PARTY_COLORS
+} from './types';
+import {
+  RotateCcw,
+  Download,
+  Search,
+  Check,
+  ArrowLeft,
+  Plus,
+  Edit3,
+  X,
+  Save,
   Trash2,
   Globe,
-  Lock,
+  FileText,
+  Flag,
   Layers,
-  Settings
+  BarChart3,
+  Users,
+  AlertTriangle
 } from 'lucide-react';
-import { 
-  resetElectionVotes, 
-  updateElectionStatus, 
-  seedSampleVotes, 
-  savePosition, 
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  resetElectionVotes,
+  updateElectionStatus,
+  seedSampleVotes,
+  savePosition,
   deletePosition,
-  saveCandidate, 
+  saveParty,
+  deleteParty,
+  saveCandidate,
   deleteCandidate,
   updateVoteRecord,
   deleteVoteRecord,
-  saveElectionConfig,
-  restoreDefaultPositions,
-  restoreDefaultConfig 
+  saveElectionConfig
 } from './electionService';
+import { downloadFullElectionResultsPDF } from './pdfReportGenerator';
+import { AdminCharts, computePartyStandings } from './components/AdminCharts';
+import { ImageField } from './components/ImageField';
 
 interface AdminDashboardProps {
   positions: Position[];
+  parties: Party[];
   votes: VoteRecord[];
   config: ElectionConfig;
   onBackToVoting: () => void;
   onLogout?: () => void;
 }
 
-const PRESET_AVATARS = [
-  'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=400&q=80',
-  'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80',
-  'https://images.unsplash.com/photo-1580489944761-15a19d654956?auto=format&fit=crop&w=400&q=80',
-  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&q=80',
-  'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?auto=format&fit=crop&w=400&q=80',
-  'https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=400&q=80',
-  'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=400&q=80',
-  'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=400&q=80'
-];
+type AdminTab = 'counts' | 'parties' | 'positions' | 'ballots' | 'branding';
+
+interface ConfirmDialogState {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => Promise<void>;
+}
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   positions,
+  parties,
   votes,
   config,
   onBackToVoting,
   onLogout
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [activeTab, setActiveTab] = useState<'counts' | 'ballots' | 'positions' | 'branding'>('counts');
+  const [activeTab, setActiveTab] = useState<AdminTab>('counts');
   const [isResetting, setIsResetting] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; type: 'ok' | 'err' } | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  const [isConfirmBusy, setIsConfirmBusy] = useState(false);
 
   // Editable Branding & Web Config state
   const [editingConfig, setEditingConfig] = useState<ElectionConfig>({ ...config });
   const [isSavingConfig, setIsSavingConfig] = useState(false);
 
-  // Position editing / adding modal
+  // Party modal
+  const [editingParty, setEditingParty] = useState<Party | null>(null);
+  const [isAddingParty, setIsAddingParty] = useState(false);
+  const [isSavingParty, setIsSavingParty] = useState(false);
+
+  // Position modal
   const [editingPosition, setEditingPosition] = useState<Position | null>(null);
   const [isAddingPosition, setIsAddingPosition] = useState(false);
   const [isSavingPosition, setIsSavingPosition] = useState(false);
 
-  // Candidate editing / adding modal
+  // Candidate modal
   const [editingCandidateData, setEditingCandidateData] = useState<{
     positionId: string;
     positionTitle: string;
@@ -88,25 +107,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [editingBallot, setEditingBallot] = useState<VoteRecord | null>(null);
   const [isSavingBallot, setIsSavingBallot] = useState(false);
 
-  // Sync incoming config props into local state when config changes
   React.useEffect(() => {
     setEditingConfig({ ...config });
   }, [config]);
+
+  const showNotice = (text: string, type: 'ok' | 'err' = 'ok') => {
+    setNotice({ text, type });
+    setTimeout(() => {
+      setNotice((prev) => (prev?.text === text ? null : prev));
+    }, 3600);
+  };
+
+  const partyById = useMemo(() => {
+    const map = new Map<string, Party>();
+    parties.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [parties]);
 
   // Compute tallies
   const tallies = useMemo(() => {
     const counts: { [positionId: string]: { [candidateId: string]: number } } = {};
     const totals: { [positionId: string]: number } = {};
 
-    positions.forEach(pos => {
+    positions.forEach((pos) => {
       counts[pos.id] = {};
       totals[pos.id] = 0;
-      pos.candidates?.forEach(c => {
+      (pos.candidates || []).forEach((c) => {
         counts[pos.id][c.id] = 0;
       });
     });
 
-    votes.forEach(v => {
+    votes.forEach((v) => {
       if (!v.selections) return;
       Object.entries(v.selections).forEach(([posId, sel]) => {
         if (counts[posId] && counts[posId][sel.candidateId] !== undefined) {
@@ -119,28 +150,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return { counts, totals };
   }, [positions, votes]);
 
-  // Filtered ballots
+  const partyStandings = useMemo(
+    () => computePartyStandings(positions, parties, votes),
+    [positions, parties, votes]
+  );
+
   const filteredVotes = useMemo(() => {
     if (!searchTerm.trim()) return votes;
     const term = searchTerm.toLowerCase();
-    return votes.filter(v => 
-      (v.voterName && v.voterName.toLowerCase().includes(term)) ||
-      (v.adNo && v.adNo.toLowerCase().includes(term)) ||
-      (v.voterId && v.voterId.toLowerCase().includes(term)) ||
-      (v.verificationHash && v.verificationHash.toLowerCase().includes(term))
+    return votes.filter(
+      (v) =>
+        (v.voterName && v.voterName.toLowerCase().includes(term)) ||
+        (v.adNo && v.adNo.toLowerCase().includes(term)) ||
+        (v.voterId && v.voterId.toLowerCase().includes(term)) ||
+        (v.verificationHash && v.verificationHash.toLowerCase().includes(term))
     );
   }, [votes, searchTerm]);
 
-  // Save Web Name & Branding
+  const runConfirmAction = async () => {
+    if (!confirmDialog) return;
+    try {
+      setIsConfirmBusy(true);
+      await confirmDialog.onConfirm();
+      setConfirmDialog(null);
+    } catch (err: any) {
+      showNotice(err?.message || 'Action failed. Please try again.', 'err');
+    } finally {
+      setIsConfirmBusy(false);
+    }
+  };
+
+  // Config Save
   const handleSaveConfigSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       setIsSavingConfig(true);
       await saveElectionConfig(editingConfig);
-      setActionNotice('Web name and election settings saved to Firebase!');
-      setTimeout(() => setActionNotice(null), 3500);
+      showNotice('Settings saved to Firebase.');
     } catch (err: any) {
-      alert('Error saving settings: ' + err.message);
+      showNotice('Error saving settings: ' + err.message, 'err');
     } finally {
       setIsSavingConfig(false);
     }
@@ -149,10 +197,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleStatusChange = async (newStatus: 'active' | 'paused' | 'closed') => {
     try {
       await updateElectionStatus(newStatus);
-      setActionNotice(`Election status set to ${newStatus}.`);
-      setTimeout(() => setActionNotice(null), 3000);
+      showNotice(`Election status set to ${newStatus}.`);
     } catch (err: any) {
-      alert('Error updating status: ' + err.message);
+      showNotice('Error updating status: ' + err.message, 'err');
     }
   };
 
@@ -161,10 +208,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setIsResetting(true);
       await resetElectionVotes();
       setShowResetConfirm(false);
-      setActionNotice('All election votes have been reset.');
-      setTimeout(() => setActionNotice(null), 3500);
+      showNotice('All election votes have been cleared.');
     } catch (err: any) {
-      alert('Error resetting election: ' + err.message);
+      showNotice('Error resetting votes: ' + err.message, 'err');
     } finally {
       setIsResetting(false);
     }
@@ -173,75 +219,104 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleSeedVotes = async () => {
     try {
       setIsSeeding(true);
-      await seedSampleVotes(positions, 6);
-      setActionNotice('Added 6 demo ballots.');
-      setTimeout(() => setActionNotice(null), 3500);
+      await seedSampleVotes(positions, 8);
+      showNotice('Added 8 demo ballots.');
     } catch (err: any) {
-      alert('Error seeding data: ' + err.message);
+      showNotice(err?.message || 'Error adding demo ballots.', 'err');
     } finally {
       setIsSeeding(false);
     }
   };
 
+  // Party CRUD
+  const handleSavePartySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingParty || !editingParty.name.trim()) return;
+    try {
+      setIsSavingParty(true);
+      await saveParty(editingParty);
+      showNotice(`Party "${editingParty.name.trim()}" saved.`);
+      setEditingParty(null);
+      setIsAddingParty(false);
+    } catch (err: any) {
+      showNotice('Error saving party: ' + err.message, 'err');
+    } finally {
+      setIsSavingParty(false);
+    }
+  };
+
+  const askDeleteParty = (party: Party) => {
+    setConfirmDialog({
+      title: 'Delete Party',
+      message: `Delete "${party.name}" from registered parties? Candidates assigned to it will keep their vote history.`,
+      confirmLabel: 'Delete Party',
+      onConfirm: async () => {
+        await deleteParty(party.id);
+        showNotice(`Deleted party "${party.name}".`);
+      }
+    });
+  };
+
   // Position CRUD
   const handleSavePositionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingPosition) return;
+    if (!editingPosition || !editingPosition.title.trim()) return;
     try {
       setIsSavingPosition(true);
-      await savePosition(editingPosition);
-      setActionNotice(`Position "${editingPosition.title}" saved to Firebase!`);
+      await savePosition({
+        ...editingPosition,
+        title: editingPosition.title.trim(),
+        subtitle: (editingPosition.subtitle || '').trim(),
+        description: (editingPosition.description || '').trim()
+      });
+      showNotice(`Position "${editingPosition.title.trim()}" saved.`);
       setEditingPosition(null);
       setIsAddingPosition(false);
-      setTimeout(() => setActionNotice(null), 3500);
     } catch (err: any) {
-      alert('Error saving position: ' + err.message);
+      showNotice('Error saving position: ' + err.message, 'err');
     } finally {
       setIsSavingPosition(false);
     }
   };
 
-  const handleDeletePositionClick = async (positionId: string, positionTitle: string) => {
-    if (!confirm(`Are you sure you want to delete "${positionTitle}"? This cannot be undone.`)) {
-      return;
-    }
-    try {
-      await deletePosition(positionId);
-      setActionNotice(`Deleted position "${positionTitle}".`);
-      setTimeout(() => setActionNotice(null), 3500);
-    } catch (err: any) {
-      alert('Error deleting position: ' + err.message);
-    }
+  const askDeletePosition = (position: Position) => {
+    setConfirmDialog({
+      title: 'Delete Position',
+      message: `Delete "${position.title}" and its candidate list? This cannot be undone.`,
+      confirmLabel: 'Delete Position',
+      onConfirm: async () => {
+        await deletePosition(position.id);
+        showNotice(`Deleted position "${position.title}".`);
+      }
+    });
   };
 
   // Candidate CRUD
   const handleSaveCandidateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingCandidateData) return;
+    if (!editingCandidateData || !editingCandidateData.candidate.name.trim()) return;
     try {
       setIsSavingCandidate(true);
       await saveCandidate(editingCandidateData.positionId, editingCandidateData.candidate);
-      setActionNotice(`Participant "${editingCandidateData.candidate.name}" saved to Firebase!`);
+      showNotice(`Candidate "${editingCandidateData.candidate.name.trim()}" saved.`);
       setEditingCandidateData(null);
-      setTimeout(() => setActionNotice(null), 3500);
     } catch (err: any) {
-      alert('Error saving participant: ' + err.message);
+      showNotice('Error saving candidate: ' + err.message, 'err');
     } finally {
       setIsSavingCandidate(false);
     }
   };
 
-  const handleDeleteCandidateClick = async (positionId: string, candidateId: string, candidateName: string) => {
-    if (!confirm(`Remove participant "${candidateName}" from this position?`)) {
-      return;
-    }
-    try {
-      await deleteCandidate(positionId, candidateId);
-      setActionNotice(`Removed "${candidateName}".`);
-      setTimeout(() => setActionNotice(null), 3500);
-    } catch (err: any) {
-      alert('Error removing candidate: ' + err.message);
-    }
+  const askDeleteCandidate = (positionId: string, candidate: Candidate) => {
+    setConfirmDialog({
+      title: 'Remove Candidate',
+      message: `Remove "${candidate.name}" from this position?`,
+      confirmLabel: 'Remove',
+      onConfirm: async () => {
+        await deleteCandidate(positionId, candidate.id);
+        showNotice(`Removed "${candidate.name}".`);
+      }
+    });
   };
 
   // Ballot CRUD
@@ -255,964 +330,1622 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         adNo: editingBallot.adNo,
         voterId: editingBallot.adNo
       });
-      setActionNotice('Voter details updated in Firebase!');
+      showNotice('Voter record updated.');
       setEditingBallot(null);
-      setTimeout(() => setActionNotice(null), 3500);
     } catch (err: any) {
-      alert('Error updating ballot: ' + err.message);
+      showNotice('Error updating ballot: ' + err.message, 'err');
     } finally {
       setIsSavingBallot(false);
     }
   };
 
-  const handleDeleteBallotClick = async (voteId: string, voterName: string) => {
-    if (!confirm(`Delete ballot cast by "${voterName}"?`)) {
-      return;
-    }
-    try {
-      await deleteVoteRecord(voteId);
-      setActionNotice(`Ballot for "${voterName}" deleted.`);
-      setTimeout(() => setActionNotice(null), 3500);
-    } catch (err: any) {
-      alert('Error deleting ballot: ' + err.message);
-    }
+  const askDeleteBallot = (vote: VoteRecord) => {
+    if (!vote.id) return;
+    setConfirmDialog({
+      title: 'Delete Ballot',
+      message: `Delete the ballot cast by "${vote.voterName}"?`,
+      confirmLabel: 'Delete Ballot',
+      onConfirm: async () => {
+        await deleteVoteRecord(vote.id!);
+        showNotice(`Deleted ballot for "${vote.voterName}".`);
+      }
+    });
   };
 
-  const handleRestoreDefaults = async () => {
-    if (!confirm('Restore default template positions and participants?')) {
-      return;
-    }
-    try {
-      await restoreDefaultPositions();
-      setActionNotice('Restored original positions and candidates.');
-      setTimeout(() => setActionNotice(null), 3500);
-    } catch (err: any) {
-      alert('Error restoring defaults: ' + err.message);
-    }
-  };
-
+  // Exports
   const handleExportCSV = () => {
     if (votes.length === 0) {
-      alert('No votes available to export.');
+      showNotice('No votes available to export yet.', 'err');
       return;
     }
 
-    const headers = ['Voter Name', 'Admission No (Ad No)', 'Date & Time', 'Receipt Code'];
-    positions.forEach(p => headers.push(p.title));
+    const headers = ['Voter Name', 'Admission No', 'Date & Time', 'Receipt Code'];
+    positions.forEach((p) => {
+      headers.push(p.title);
+      headers.push(`${p.title} Party`);
+    });
 
-    const rows = votes.map(v => {
+    const rows = votes.map((v) => {
       const row = [
         `"${v.voterName || 'Anonymous'}"`,
         `"${v.adNo || v.voterId || 'N/A'}"`,
         `"${new Date(v.submittedAt).toLocaleString()}"`,
         `"${v.verificationHash || ''}"`
       ];
-      positions.forEach(p => {
+      positions.forEach((p) => {
         const sel = v.selections?.[p.id];
         row.push(`"${sel?.candidateName || 'N/A'}"`);
+        row.push(`"${sel?.partyName || 'Independent'}"`);
       });
       return row.join(',');
     });
 
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `election_votes_${Date.now()}.csv`);
+    link.setAttribute('href', encodeURI(csvContent));
+    link.setAttribute('download', `huda_election_2027_votes_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    showNotice('CSV file exported.');
   };
 
+  const handleDownloadPDF = () => {
+    try {
+      downloadFullElectionResultsPDF(positions, votes, config, tallies, parties);
+      showNotice('Full Results PDF with party & position graphs downloaded.');
+    } catch (err: any) {
+      showNotice('Failed to generate PDF: ' + (err?.message || 'Unknown error'), 'err');
+    }
+  };
+
+  const tabs: { id: AdminTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'counts', label: 'Results & Graphs', icon: <BarChart3 className="w-3.5 h-3.5" /> },
+    { id: 'parties', label: `Parties (${parties.length})`, icon: <Flag className="w-3.5 h-3.5" /> },
+    { id: 'positions', label: `Positions (${positions.length})`, icon: <Layers className="w-3.5 h-3.5" /> },
+    { id: 'ballots', label: `Ballots (${votes.length})`, icon: <Users className="w-3.5 h-3.5" /> },
+    { id: 'branding', label: 'Settings', icon: <Globe className="w-3.5 h-3.5" /> }
+  ];
+
+  const totalCandidatesCount = positions.reduce(
+    (acc, p) => acc + (p.candidates?.length || 0),
+    0
+  );
+
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      {/* Top Header Bar */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white border border-neutral-200/80 p-4 rounded-2xl shadow-sm">
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={onBackToVoting}
-            className="p-1.5 rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 transition-colors"
-            title="Return to Voting Booth"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold text-neutral-900">
+    <div className="space-y-6">
+      {/* Frosted Header & Liquid Sliding Tabs */}
+      <div className="glass-panel rounded-[2rem] p-4 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              onClick={onBackToVoting}
+              className="w-10 h-10 rounded-full bg-white/80 hover:bg-white border border-slate-200/80 text-slate-700 flex items-center justify-center transition-colors shrink-0 cursor-pointer shadow-xs"
+              title="Return to Voting Booth"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </motion.button>
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 truncate">
                 Admin Dashboard
               </h1>
-              <span className="text-[11px] font-mono text-neutral-500 bg-neutral-100 px-2 py-0.5 rounded">
-                {config.appName || 'CivicVote'}
-              </span>
+              <p className="text-xs text-slate-600 truncate">
+                {config.appName || 'HUDA Election 2027'}
+                <span aria-hidden="true" className="mx-1.5">·</span>
+                <span className="capitalize">{config.status}</span>
+              </p>
             </div>
-            <p className="text-xs text-neutral-500">
-              Live Firestore synchronization & full management
-            </p>
           </div>
-        </div>
 
-        {/* Minimal Tab Switcher */}
-        <div className="flex flex-wrap items-center gap-1 bg-neutral-100 p-1 rounded-xl text-xs font-medium text-neutral-600">
-          <button
-            onClick={() => setActiveTab('counts')}
-            className={`px-3 py-1.5 rounded-lg transition-colors ${
-              activeTab === 'counts'
-                ? 'bg-white text-neutral-900 shadow-xs'
-                : 'hover:text-neutral-900'
-            }`}
-          >
-            Counts & Tallies
-          </button>
-          <button
-            onClick={() => setActiveTab('ballots')}
-            className={`px-3 py-1.5 rounded-lg transition-colors ${
-              activeTab === 'ballots'
-                ? 'bg-white text-neutral-900 shadow-xs'
-                : 'hover:text-neutral-900'
-            }`}
-          >
-            Ballots ({votes.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('positions')}
-            className={`px-3 py-1.5 rounded-lg transition-colors ${
-              activeTab === 'positions'
-                ? 'bg-white text-neutral-900 shadow-xs'
-                : 'hover:text-neutral-900'
-            }`}
-          >
-            Positions & Candidates
-          </button>
-          <button
-            onClick={() => setActiveTab('branding')}
-            className={`px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1 ${
-              activeTab === 'branding'
-                ? 'bg-white text-neutral-900 shadow-xs'
-                : 'hover:text-neutral-900'
-            }`}
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>Web Name & Settings</span>
-          </button>
-          {onLogout && (
-            <button
-              onClick={onLogout}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-500 hover:text-neutral-900 hover:bg-neutral-200/60 transition-colors"
-              title="Sign out of Admin Dashboard"
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={handleDownloadPDF}
+              className="h-9 px-4 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
             >
-              Log Out
-            </button>
-          )}
-        </div>
-      </div>
-
-      {actionNotice && (
-        <div className="p-3 rounded-xl bg-neutral-900 text-white text-xs font-medium flex items-center gap-2 shadow-xs animate-fade-in">
-          <Check className="w-3.5 h-3.5" />
-          <span>{actionNotice}</span>
-        </div>
-      )}
-
-      {/* Minimal Stats Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="bg-white border border-neutral-200/80 p-4 rounded-xl shadow-xs">
-          <span className="text-[11px] text-neutral-500 block">Total Ballots</span>
-          <span className="text-2xl font-semibold text-neutral-900 font-mono mt-0.5 block">
-            {votes.length}
-          </span>
-        </div>
-
-        <div className="bg-white border border-neutral-200/80 p-4 rounded-xl shadow-xs">
-          <span className="text-[11px] text-neutral-500 block">Positions</span>
-          <span className="text-2xl font-semibold text-neutral-900 font-mono mt-0.5 block">
-            {positions.length}
-          </span>
-        </div>
-
-        <div className="bg-white border border-neutral-200/80 p-4 rounded-xl shadow-xs">
-          <span className="text-[11px] text-neutral-500 block">Participants</span>
-          <span className="text-2xl font-semibold text-neutral-900 font-mono mt-0.5 block">
-            {positions.reduce((acc, p) => acc + (p.candidates?.length || 0), 0)}
-          </span>
-        </div>
-
-        <div className="bg-white border border-neutral-200/80 p-4 rounded-xl shadow-xs">
-          <span className="text-[11px] text-neutral-500 block">Election Status</span>
-          <span className="text-sm font-semibold capitalize text-neutral-900 mt-1 block">
-            {config.status}
-          </span>
-        </div>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* TAB 1: COUNTS & TALLIES                                                   */}
-      {/* ========================================================================= */}
-      {activeTab === 'counts' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-neutral-700">Live Vote Share</span>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={handleSeedVotes}
-                disabled={isSeeding}
-                className="px-2.5 py-1 text-xs font-medium rounded-lg border border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-50 transition-colors"
+              <FileText className="w-3.5 h-3.5" />
+              <span>Result PDF</span>
+            </motion.button>
+            {onLogout && (
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                onClick={onLogout}
+                className="h-9 px-4 rounded-full bg-white/75 hover:bg-white border border-slate-200/80 text-xs font-medium text-slate-700 transition-colors whitespace-nowrap cursor-pointer"
               >
-                + Demo Ballots
-              </button>
-              <button
-                onClick={handleExportCSV}
-                className="px-2.5 py-1 text-xs font-medium rounded-lg bg-neutral-900 text-white hover:bg-neutral-800 transition-colors"
-              >
-                Export CSV
-              </button>
-            </div>
+                Log Out
+              </motion.button>
+            )}
           </div>
+        </div>
 
-          <div className="space-y-4">
-            {positions.map((pos) => {
-              const posTotal = tallies.totals[pos.id] || 0;
-              const cand1 = pos.candidates?.[0];
-              const cand2 = pos.candidates?.[1];
-              const cand1Votes = (cand1 && tallies.counts[pos.id]?.[cand1.id]) || 0;
-              const cand2Votes = (cand2 && tallies.counts[pos.id]?.[cand2.id]) || 0;
+        {/* Scrollable Responsive Tab Strip with Liquid Sliding Pill */}
+        <div className="flex items-center gap-1 p-1.5 rounded-full bg-slate-900/[0.045] border border-white/70 overflow-x-auto no-scrollbar">
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className="relative px-3.5 sm:px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                {isActive && (
+                  <motion.span
+                    layoutId="admin-tab-pill"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-full bg-white shadow-sm"
+                  />
+                )}
+                <span className={`relative z-10 flex items-center gap-1.5 ${isActive ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'}`}>
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
-              const cand1Pct = posTotal > 0 ? ((cand1Votes / posTotal) * 100).toFixed(1) : '0.0';
-              const cand2Pct = posTotal > 0 ? ((cand2Votes / posTotal) * 100).toFixed(1) : '0.0';
+      {/* Toast Notice */}
+      <AnimatePresence>
+        {notice && (
+          <motion.div
+            initial={{ opacity: 0, y: -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.98 }}
+            className={`px-4 py-3 rounded-2xl text-xs font-medium flex items-center gap-2 shadow-md ${
+              notice.type === 'err'
+                ? 'bg-rose-600 text-white'
+                : 'bg-slate-900 text-white'
+            }`}
+          >
+            {notice.type === 'err' ? (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            ) : (
+              <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+            )}
+            <span>{notice.text}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-              return (
-                <div
-                  key={pos.id}
-                  className="bg-white border border-neutral-200/80 rounded-2xl p-5 shadow-xs space-y-4"
+      {/* Responsive Frosted KPI Tiles */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        {[
+          { label: 'Total Ballots', value: votes.length },
+          { label: 'Positions', value: positions.length },
+          { label: 'Parties', value: parties.length },
+          { label: 'Candidates', value: totalCandidatesCount }
+        ].map((kpi) => (
+          <div
+            key={kpi.label}
+            className="glass-tile liquid-touch rounded-[1.5rem] p-4 sm:p-5"
+          >
+            <span className="text-xs text-slate-600 block relative z-10">{kpi.label}</span>
+            <span className="text-2xl sm:text-3xl font-bold text-slate-900 font-mono-tabular mt-1 block relative z-10">
+              {kpi.value}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {/* Tab Content */}
+      <AnimatePresence mode="wait">
+        {/* ===================================================================== */}
+        {/* TAB 1: RESULTS & PARTY GRAPHS                                         */}
+        {/* ===================================================================== */}
+        {activeTab === 'counts' && (
+          <motion.div
+            key="tab-counts"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">
+                Live Election Analytics
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSeedVotes}
+                  disabled={isSeeding || totalCandidatesCount === 0}
+                  className="h-9 px-3.5 text-xs font-medium rounded-full glass-tile text-slate-700 hover:bg-white transition-colors disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
                 >
-                  <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
-                    <div>
-                      <h3 className="font-semibold text-sm text-neutral-900">{pos.title}</h3>
-                      <p className="text-xs text-neutral-500">{pos.subtitle}</p>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-sm font-semibold font-mono text-neutral-900">{posTotal}</span>
-                      <span className="text-[11px] text-neutral-500 block">votes</span>
-                    </div>
-                  </div>
+                  {isSeeding ? 'Adding...' : '+ Demo Ballots'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportCSV}
+                  className="h-9 px-3.5 text-xs font-medium rounded-full glass-tile text-slate-700 hover:bg-white transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+              </div>
+            </div>
 
-                  {/* Comparison Progress Bar */}
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between text-xs text-neutral-600">
-                      <span>{cand1?.name || 'Cand 1'}: {cand1Votes} ({cand1Pct}%)</span>
-                      <span>{cand2?.name || 'Cand 2'}: {cand2Votes} ({cand2Pct}%)</span>
-                    </div>
-                    <div className="h-2 w-full bg-neutral-100 rounded-full overflow-hidden flex">
-                      <div
-                        style={{ width: `${cand1Pct}%` }}
-                        className="h-full bg-neutral-900 transition-all duration-300"
-                      />
-                      <div
-                        style={{ width: `${cand2Pct}%` }}
-                        className="h-full bg-neutral-300 transition-all duration-300"
-                      />
-                    </div>
-                  </div>
+            {/* Responsive Recharts Party & Turnout Graphs */}
+            <AdminCharts
+              positions={positions}
+              parties={parties}
+              votes={votes}
+              tallies={tallies}
+            />
 
-                  {/* Participant Cards */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                    {pos.candidates?.map((cand) => {
-                      const cVotes = tallies.counts[pos.id]?.[cand.id] || 0;
-                      const cPct = posTotal > 0 ? ((cVotes / posTotal) * 100).toFixed(1) : '0.0';
-                      return (
-                        <div key={cand.id} className="p-3 rounded-xl border border-neutral-200 bg-neutral-50/50 flex items-center justify-between">
-                          <div className="flex items-center gap-2.5">
+            {/* Position-by-Position Detailed Tallies */}
+            <div className="space-y-4">
+              {positions.length === 0 ? (
+                <div className="glass-panel rounded-[2rem] p-10 text-center space-y-3">
+                  <p className="text-sm font-semibold text-slate-900">No positions added yet</p>
+                  <p className="text-xs text-slate-600">
+                    Go to the Positions tab to create election positions and candidates.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('positions')}
+                    className="h-10 px-5 rounded-full bg-slate-900 text-white text-xs font-medium cursor-pointer"
+                  >
+                    Manage Positions
+                  </button>
+                </div>
+              ) : (
+                positions.map((pos) => {
+                  const posTotal = tallies.totals[pos.id] || 0;
+                  const candidates = pos.candidates || [];
+                  const maxCandVotes = candidates.reduce((max, c) => {
+                    const v = tallies.counts[pos.id]?.[c.id] || 0;
+                    return v > max ? v : max;
+                  }, 0);
+
+                  return (
+                    <div
+                      key={pos.id}
+                      className="glass-panel rounded-[1.75rem] p-5 sm:p-6 space-y-4"
+                    >
+                      <div className="flex items-start justify-between gap-3 border-b border-slate-900/5 pb-3.5">
+                        <div className="min-w-0">
+                          <h3 className="font-bold text-base text-slate-900 truncate">{pos.title}</h3>
+                          {pos.subtitle && (
+                            <p className="text-xs text-slate-500 truncate">{pos.subtitle}</p>
+                          )}
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span className="text-lg font-bold font-mono-tabular text-slate-900 block leading-none">
+                            {posTotal}
+                          </span>
+                          <span className="text-[11px] text-slate-500">votes</span>
+                        </div>
+                      </div>
+
+                      {/* Stacked 100% Share Bar */}
+                      {candidates.length > 0 && (
+                        <div className="h-3 w-full bg-slate-900/[0.06] rounded-full overflow-hidden flex">
+                          {candidates.map((cand, idx) => {
+                            const cVotes = tallies.counts[pos.id]?.[cand.id] || 0;
+                            const cPct = posTotal > 0 ? (cVotes / posTotal) * 100 : 0;
+                            const party = cand.partyId ? partyById.get(cand.partyId) : undefined;
+                            const barColor = party?.color || DEFAULT_PARTY_COLORS[idx % DEFAULT_PARTY_COLORS.length];
+                            return (
+                              <motion.div
+                                key={cand.id}
+                                initial={{ width: 0 }}
+                                animate={{ width: `${cPct}%` }}
+                                transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+                                style={{ backgroundColor: barColor }}
+                                className="h-full"
+                                title={`${cand.name}: ${cVotes} votes (${cPct.toFixed(1)}%)`}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Candidate Tally Tiles */}
+                      {candidates.length === 0 ? (
+                        <p className="text-xs text-slate-500">No candidates in this position.</p>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {candidates.map((cand, idx) => {
+                            const cVotes = tallies.counts[pos.id]?.[cand.id] || 0;
+                            const cPctNum = posTotal > 0 ? (cVotes / posTotal) * 100 : 0;
+                            const isLeading = posTotal > 0 && cVotes === maxCandVotes && maxCandVotes > 0;
+                            const party = cand.partyId ? partyById.get(cand.partyId) : undefined;
+                            const barColor = party?.color || DEFAULT_PARTY_COLORS[idx % DEFAULT_PARTY_COLORS.length];
+                            const signSrc = cand.signUrl || party?.symbolUrl || '';
+
+                            return (
+                              <div
+                                key={cand.id}
+                                className="glass-tile liquid-touch rounded-2xl p-4 space-y-3"
+                              >
+                                <div className="relative z-10 flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    {signSrc ? (
+                                      <img
+                                        src={signSrc}
+                                        alt={cand.name}
+                                        referrerPolicy="no-referrer"
+                                        className="w-10 h-10 rounded-xl object-contain bg-white border border-slate-200/80 p-1 shrink-0"
+                                      />
+                                    ) : cand.avatarUrl ? (
+                                      <img
+                                        src={cand.avatarUrl}
+                                        alt={cand.name}
+                                        referrerPolicy="no-referrer"
+                                        className="w-10 h-10 rounded-xl object-cover border border-white shrink-0"
+                                      />
+                                    ) : (
+                                      <div
+                                        className="w-10 h-10 rounded-xl text-white flex items-center justify-center text-xs font-bold shrink-0"
+                                        style={{ backgroundColor: barColor }}
+                                      >
+                                        {cand.name.slice(0, 2).toUpperCase()}
+                                      </div>
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-semibold text-slate-900 truncate">
+                                        {cand.name}
+                                        {isLeading && (
+                                          <span className="ml-2 text-[10px] font-semibold text-emerald-700">
+                                            Leading
+                                          </span>
+                                        )}
+                                      </p>
+                                      <p className="text-xs text-slate-500 truncate">
+                                        {cand.partyName || party?.name || 'Independent'}
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  <div className="text-right font-mono-tabular shrink-0">
+                                    <span className="text-base font-bold text-slate-900 block leading-none">
+                                      {cVotes}
+                                    </span>
+                                    <span className="text-[11px] text-slate-600">
+                                      {cPctNum.toFixed(1)}%
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="relative z-10 w-full h-2 bg-slate-900/[0.06] rounded-full overflow-hidden">
+                                  <motion.div
+                                    initial={{ width: 0 }}
+                                    animate={{ width: `${cPctNum}%` }}
+                                    transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+                                    style={{ backgroundColor: barColor }}
+                                    className="h-full rounded-full"
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </motion.div>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 2: PARTIES MANAGEMENT                                             */}
+        {/* ===================================================================== */}
+        {activeTab === 'parties' && (
+          <motion.div
+            key="tab-parties"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-600">
+                Create parties with custom colors and symbols to power candidate cards and party graphs.
+              </p>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.96 }}
+                onClick={() => {
+                  setEditingParty({
+                    id: 'party_' + Date.now(),
+                    name: '',
+                    shortCode: '',
+                    color: DEFAULT_PARTY_COLORS[parties.length % DEFAULT_PARTY_COLORS.length],
+                    symbolUrl: '',
+                    description: ''
+                  });
+                  setIsAddingParty(true);
+                }}
+                className="h-10 px-4 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-sm"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Party</span>
+              </motion.button>
+            </div>
+
+            {parties.length === 0 ? (
+              <div className="glass-panel rounded-[2rem] p-10 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-slate-900/5 flex items-center justify-center mx-auto text-slate-600">
+                  <Flag className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-semibold text-slate-900">No parties added yet</p>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                  Add student parties or coalitions with their symbol image and color so you can track party-based results graphs.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {parties.map((party) => {
+                  const standing = partyStandings.find(
+                    (s) => s.name.toLowerCase() === party.name.toLowerCase()
+                  );
+                  return (
+                    <div
+                      key={party.id}
+                      className="glass-panel liquid-touch rounded-[1.75rem] p-5 flex flex-col justify-between gap-4"
+                    >
+                      <div className="relative z-10 flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {party.symbolUrl ? (
                             <img
-                              src={cand.avatarUrl}
-                              alt={cand.name}
-                              className="w-8 h-8 rounded-lg object-cover border border-neutral-200"
+                              src={party.symbolUrl}
+                              alt={`${party.name} symbol`}
+                              referrerPolicy="no-referrer"
+                              className="w-12 h-12 rounded-2xl object-contain bg-white border border-slate-200/80 p-1.5 shrink-0"
                             />
-                            <div>
-                              <span className="text-xs font-medium text-neutral-900 block">{cand.name}</span>
-                              <span className="text-[10px] text-neutral-500">{cand.department}</span>
+                          ) : (
+                            <div
+                              className="w-12 h-12 rounded-2xl text-white flex items-center justify-center text-sm font-bold shrink-0 shadow-sm"
+                              style={{ backgroundColor: party.color }}
+                            >
+                              {(party.shortCode || party.name).slice(0, 2).toUpperCase()}
                             </div>
-                          </div>
-                          <div className="text-right font-mono">
-                            <span className="text-sm font-semibold text-neutral-900 block">{cVotes}</span>
-                            <span className="text-[10px] text-neutral-500">{cPct}%</span>
+                          )}
+                          <div className="min-w-0">
+                            <h3 className="font-bold text-sm text-slate-900 truncate">
+                              {party.name}
+                            </h3>
+                            <p className="text-xs text-slate-500 truncate flex items-center gap-1.5">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
+                                style={{ backgroundColor: party.color }}
+                              />
+                              <span>{party.shortCode || 'Party'}</span>
+                            </p>
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
-      {/* ========================================================================= */}
-      {/* TAB 2: ALL BALLOTS (WITH EDIT & DELETE BALLOT)                            */}
-      {/* ========================================================================= */}
-      {activeTab === 'ballots' && (
-        <div className="space-y-3">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-neutral-400" />
-              <input
-                type="text"
-                placeholder="Search name, Ad No, or code..."
-                value={searchTerm}
-                onChange={e => setSearchTerm(e.target.value)}
-                className="w-full bg-white border border-neutral-200 rounded-xl pl-8 pr-3 py-1.5 text-xs text-neutral-900 placeholder-neutral-400 focus:outline-none focus:border-neutral-900"
-              />
-            </div>
-            <button
-              onClick={handleExportCSV}
-              className="px-3 py-1.5 rounded-lg border border-neutral-200 text-xs font-medium text-neutral-700 hover:text-neutral-900 hover:bg-neutral-50"
-            >
-              Export CSV
-            </button>
-          </div>
-
-          <div className="bg-white border border-neutral-200/80 rounded-2xl overflow-hidden shadow-xs">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-neutral-50 text-neutral-500 border-b border-neutral-200 text-[11px]">
-                  <tr>
-                    <th className="py-2.5 px-3.5 font-medium">#</th>
-                    <th className="py-2.5 px-3.5 font-medium">Voter Name</th>
-                    <th className="py-2.5 px-3.5 font-medium">Ad No</th>
-                    {positions.map(p => (
-                      <th key={p.id} className="py-2.5 px-3.5 font-medium">{p.title}</th>
-                    ))}
-                    <th className="py-2.5 px-3.5 font-medium">Receipt Code</th>
-                    <th className="py-2.5 px-3.5 font-medium text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-neutral-100">
-                  {filteredVotes.length === 0 ? (
-                    <tr>
-                      <td colSpan={6 + positions.length} className="text-center py-8 text-neutral-400 text-xs">
-                        No ballots recorded yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredVotes.map((v, idx) => (
-                      <tr key={v.id || idx} className="hover:bg-neutral-50/50">
-                        <td className="py-2.5 px-3.5 text-neutral-400 font-mono">{idx + 1}</td>
-                        <td className="py-2.5 px-3.5 font-medium text-neutral-900">{v.voterName || 'Anonymous'}</td>
-                        <td className="py-2.5 px-3.5 font-mono text-neutral-700">{v.adNo || v.voterId || 'N/A'}</td>
-                        {positions.map(p => {
-                          const chosen = v.selections?.[p.id];
-                          return (
-                            <td key={p.id} className="py-2.5 px-3.5 text-neutral-600">
-                              {chosen?.candidateName || '—'}
-                            </td>
-                          );
-                        })}
-                        <td className="py-2.5 px-3.5 font-mono text-neutral-500 text-[11px]">{v.verificationHash}</td>
-                        <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
-                            onClick={() => setEditingBallot({ ...v })}
-                            className="text-neutral-500 hover:text-neutral-900 p-1 mr-1"
-                            title="Edit Voter Details"
+                            type="button"
+                            onClick={() => {
+                              setEditingParty({ ...party });
+                              setIsAddingParty(false);
+                            }}
+                            className="p-2 rounded-full bg-white/80 hover:bg-white text-slate-600 hover:text-slate-900 cursor-pointer"
+                            title="Edit Party"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          {v.id && (
-                            <button
-                              onClick={() => handleDeleteBallotClick(v.id!, v.voterName)}
-                              className="text-neutral-400 hover:text-rose-600 p-1"
-                              title="Delete Ballot"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 3: POSITIONS & PARTICIPANTS (FULL CRUD)                               */}
-      {/* ========================================================================= */}
-      {activeTab === 'positions' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-neutral-500">
-              Add, edit, or remove election positions and participants.
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => {
-                  setEditingPosition({
-                    id: 'pos_' + Date.now(),
-                    order: positions.length + 1,
-                    title: 'New Executive Position',
-                    subtitle: `Position ${positions.length + 1}`,
-                    description: 'Role responsibilities description',
-                    candidates: []
-                  });
-                  setIsAddingPosition(true);
-                }}
-                className="px-2.5 py-1 text-xs font-medium rounded-lg bg-neutral-900 text-white hover:bg-neutral-800 transition-colors flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Position
-              </button>
-              <button
-                onClick={handleRestoreDefaults}
-                className="text-xs text-neutral-500 hover:text-neutral-900 underline"
-              >
-                Reset to Defaults
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-4">
-            {positions.map((position) => (
-              <div
-                key={position.id}
-                className="bg-white border border-neutral-200/80 rounded-2xl p-5 shadow-xs space-y-4"
-              >
-                <div className="flex items-start justify-between border-b border-neutral-100 pb-3">
-                  <div>
-                    <h3 className="font-semibold text-sm text-neutral-900">{position.title}</h3>
-                    <p className="text-xs text-neutral-500">{position.description}</p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => {
-                        setEditingPosition({ ...position });
-                        setIsAddingPosition(false);
-                      }}
-                      className="text-xs font-medium text-neutral-700 hover:text-neutral-900 border border-neutral-200 px-2.5 py-1 rounded-lg"
-                    >
-                      Edit Title
-                    </button>
-                    {positions.length > 1 && (
-                      <button
-                        onClick={() => handleDeletePositionClick(position.id, position.title)}
-                        className="text-xs font-medium text-rose-500 hover:text-rose-700 border border-neutral-200 px-2 py-1 rounded-lg"
-                        title="Delete Position"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {position.candidates?.map((candidate) => (
-                    <div
-                      key={candidate.id}
-                      className="p-3.5 rounded-xl border border-neutral-200 bg-neutral-50/50 flex flex-col justify-between space-y-3"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <img
-                            src={candidate.avatarUrl}
-                            alt={candidate.name}
-                            className="w-10 h-10 rounded-xl object-cover border border-neutral-200"
-                          />
-                          <div>
-                            <h4 className="font-semibold text-xs text-neutral-900">{candidate.name}</h4>
-                            <p className="text-[11px] text-neutral-500">{candidate.department}</p>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1">
                           <button
-                            onClick={() => setEditingCandidateData({
-                              positionId: position.id,
-                              positionTitle: position.title,
-                              candidate: { ...candidate },
-                              isNew: false
-                            })}
-                            className="text-xs font-medium text-neutral-600 hover:text-neutral-900 border border-neutral-200 bg-white px-2 py-0.5 rounded-md"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            onClick={() => handleDeleteCandidateClick(position.id, candidate.id, candidate.name)}
-                            className="text-neutral-400 hover:text-rose-600 p-1"
-                            title="Delete Participant"
+                            type="button"
+                            onClick={() => askDeleteParty(party)}
+                            className="p-2 rounded-full bg-white/80 hover:bg-rose-50 text-slate-500 hover:text-rose-600 cursor-pointer"
+                            title="Delete Party"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </div>
 
-                      <p className="text-[11px] text-neutral-600 italic">
-                        "{candidate.tagline}"
-                      </p>
+                      {party.description && (
+                        <p className="relative z-10 text-xs text-slate-600 line-clamp-2">
+                          {party.description}
+                        </p>
+                      )}
+
+                      <div className="relative z-10 pt-3 border-t border-slate-900/5 flex items-center justify-between text-xs">
+                        <span className="text-slate-600 font-mono-tabular">
+                          {standing?.candidatesCount || 0} candidates
+                        </span>
+                        <span className="font-semibold text-slate-900 font-mono-tabular">
+                          {standing?.votes || 0} votes ({(standing?.pct || 0).toFixed(1)}%)
+                        </span>
+                      </div>
                     </div>
-                  ))}
-
-                  {/* Add Candidate Card */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const newId = 'cand_' + Date.now();
-                      setEditingCandidateData({
-                        positionId: position.id,
-                        positionTitle: position.title,
-                        candidate: {
-                          id: newId,
-                          name: 'New Candidate',
-                          department: 'Department, Year',
-                          tagline: 'Platform tagline',
-                          bio: 'Candidate biography',
-                          avatarUrl: PRESET_AVATARS[0],
-                          agenda: ['Key campaign agenda point']
-                        },
-                        isNew: true
-                      });
-                    }}
-                    className="p-3.5 rounded-xl border border-dashed border-neutral-300 hover:border-neutral-900 text-neutral-600 hover:text-neutral-900 flex items-center justify-center gap-1.5 text-xs font-medium transition-colors"
-                  >
-                    <Plus className="w-4 h-4" /> Add Participant
-                  </button>
-                </div>
+                  );
+                })}
               </div>
-            ))}
-          </div>
-        </div>
-      )}
+            )}
+          </motion.div>
+        )}
 
-      {/* ========================================================================= */}
-      {/* TAB 4: WEB NAME & ELECTION SETTINGS (EDITABLE IN FIRESTORE)               */}
-      {/* ========================================================================= */}
-      {activeTab === 'branding' && (
-        <div className="space-y-4">
-          <form onSubmit={handleSaveConfigSubmit} className="bg-white border border-neutral-200/80 rounded-2xl p-5 shadow-xs space-y-4">
-            <div className="border-b border-neutral-100 pb-3">
-              <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-1.5">
-                <Globe className="w-4 h-4 text-neutral-600" />
-                Website Name & Election Branding
-              </h2>
-              <p className="text-xs text-neutral-500">
-                All settings are stored in Firebase Firestore and immediately update the live portal.
+        {/* ===================================================================== */}
+        {/* TAB 3: POSITIONS & CANDIDATES (FULLY EDITABLE & DELETABLE)            */}
+        {/* ===================================================================== */}
+        {activeTab === 'positions' && (
+          <motion.div
+            key="tab-positions"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-600">
+                Add, edit, or delete any election position, candidate, party, and election sign.
               </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Website / Portal Name <span className="text-neutral-400 font-normal">(shown in top logo)</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingConfig.appName}
-                  onChange={e => setEditingConfig({ ...editingConfig, appName: e.target.value })}
-                  placeholder="e.g. CivicVote or St. Xavier's Elections"
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900 font-medium"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Election Main Title
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingConfig.electionTitle}
-                  onChange={e => setEditingConfig({ ...editingConfig, electionTitle: e.target.value })}
-                  placeholder="e.g. Annual Student Council Election"
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Organization / University Name
-                </label>
-                <input
-                  type="text"
-                  value={editingConfig.organizationName}
-                  onChange={e => setEditingConfig({ ...editingConfig, organizationName: e.target.value })}
-                  placeholder="e.g. University Student Union"
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Academic Year / Session
-                </label>
-                <input
-                  type="text"
-                  value={editingConfig.academicYear}
-                  onChange={e => setEditingConfig({ ...editingConfig, academicYear: e.target.value })}
-                  placeholder="e.g. 2026 - 2027"
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-neutral-700 mb-1">
-                Announcement Message (Optional banner for voters)
-              </label>
-              <input
-                type="text"
-                value={editingConfig.announcement || ''}
-                onChange={e => setEditingConfig({ ...editingConfig, announcement: e.target.value })}
-                placeholder="e.g. Voting closes today at 5:00 PM!"
-                className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Admin Username (Access Dashboard)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingConfig.adminUsername ?? ''}
-                  onChange={e => setEditingConfig({ ...editingConfig, adminUsername: e.target.value })}
-                  placeholder="Enter admin username"
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 font-mono focus:outline-none focus:border-neutral-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Admin Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={editingConfig.adminPassword ?? ''}
-                  onChange={e => setEditingConfig({ ...editingConfig, adminPassword: e.target.value })}
-                  placeholder="Enter admin password"
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 font-mono focus:outline-none focus:border-neutral-900"
-                />
-              </div>
-            </div>
-
-            <div className="pt-2 flex justify-between items-center border-t border-neutral-100">
-              <span className="text-[11px] text-neutral-400">
-                Saved in collection <code className="text-neutral-700">election_config</code>
-              </span>
-              <button
-                type="submit"
-                disabled={isSavingConfig}
-                className="px-4 py-2 rounded-xl bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition-colors flex items-center gap-1.5"
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.96 }}
+                onClick={() => {
+                  setEditingPosition({
+                    id: 'pos_' + Date.now(),
+                    order: positions.length + 1,
+                    title: '',
+                    subtitle: '',
+                    description: '',
+                    candidates: []
+                  });
+                  setIsAddingPosition(true);
+                }}
+                className="h-10 px-4 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-sm"
               >
-                {isSavingConfig ? <RotateCcw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                <span>Save Web Name & Settings</span>
-              </button>
+                <Plus className="w-4 h-4" />
+                <span>Add Position</span>
+              </motion.button>
             </div>
-          </form>
 
-          {/* Controls & Danger Zone */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="bg-white border border-neutral-200/80 rounded-2xl p-5 shadow-xs space-y-3">
-              <h3 className="text-xs font-semibold text-neutral-900">Election Status</h3>
-              <p className="text-xs text-neutral-500">
-                Lock or unlock ballot submissions in real-time.
-              </p>
-
-              <div className="grid grid-cols-3 gap-1.5 pt-1">
-                {(['active', 'paused', 'closed'] as const).map(st => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => handleStatusChange(st)}
-                    className={`py-2 text-xs font-medium rounded-lg capitalize border transition-colors ${
-                      config.status === st
-                        ? 'bg-neutral-900 text-white border-neutral-900'
-                        : 'bg-neutral-50 border-neutral-200 text-neutral-600 hover:bg-neutral-100'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
+            {positions.length === 0 ? (
+              <div className="glass-panel rounded-[2rem] p-10 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-slate-900/5 flex items-center justify-center mx-auto text-slate-600">
+                  <Layers className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-semibold text-slate-900">No positions created yet</p>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                  Default positions have been removed. Click &ldquo;Add Position&rdquo; to create your first election position and add candidates.
+                </p>
               </div>
-            </div>
-
-            <div className="bg-white border border-neutral-200/80 rounded-2xl p-5 shadow-xs space-y-3">
-              <h3 className="text-xs font-semibold text-neutral-900">Reset & Wipe</h3>
-              <p className="text-xs text-neutral-500">
-                Delete all {votes.length} votes from Firestore to start a fresh poll.
-              </p>
-
-              <div className="pt-1">
-                {!showResetConfirm ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowResetConfirm(true)}
-                    className="w-full py-2 rounded-lg border border-neutral-200 text-xs font-medium text-neutral-700 hover:bg-neutral-50 transition-colors"
+            ) : (
+              <div className="space-y-4">
+                {positions.map((position) => (
+                  <div
+                    key={position.id}
+                    className="glass-panel rounded-[1.75rem] p-5 sm:p-6 space-y-4"
                   >
-                    Reset All Votes ({votes.length})
-                  </button>
-                ) : (
-                  <div className="space-y-2">
-                    <p className="text-xs text-neutral-700">Wipe all {votes.length} ballots in Firestore?</p>
-                    <div className="flex gap-2">
-                      <button
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-900/5 pb-3.5">
+                      <div className="min-w-0">
+                        <h3 className="font-bold text-base text-slate-900 truncate">
+                          {position.title}
+                        </h3>
+                        {(position.subtitle || position.description) && (
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {position.description || position.subtitle}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPosition({ ...position });
+                            setIsAddingPosition(false);
+                          }}
+                          className="h-8 px-3 rounded-full text-xs font-medium text-slate-700 bg-white/80 hover:bg-white border border-slate-200/80 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => askDeletePosition(position)}
+                          className="h-8 px-3 rounded-full text-xs font-medium text-rose-600 bg-white/80 hover:bg-rose-50 border border-slate-200/80 flex items-center gap-1 cursor-pointer"
+                          title="Delete Position"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                      {(position.candidates || []).map((candidate) => {
+                        const party = candidate.partyId ? partyById.get(candidate.partyId) : undefined;
+                        const partyLabel = candidate.partyName || party?.name || '';
+                        const partyColor = party?.color || '#0f172a';
+                        const signSrc = candidate.signUrl || party?.symbolUrl || '';
+
+                        return (
+                          <div
+                            key={candidate.id}
+                            className="glass-tile liquid-touch rounded-2xl p-4 flex flex-col justify-between gap-3"
+                          >
+                            <div className="relative z-10 flex items-start justify-between gap-2.5">
+                              <div className="flex items-center gap-3 min-w-0">
+                                {candidate.avatarUrl ? (
+                                  <img
+                                    src={candidate.avatarUrl}
+                                    alt={candidate.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-11 h-11 rounded-2xl object-cover border border-white shrink-0"
+                                  />
+                                ) : (
+                                  <div
+                                    className="w-11 h-11 rounded-2xl text-white flex items-center justify-center text-xs font-bold shrink-0"
+                                    style={{ backgroundColor: partyColor }}
+                                  >
+                                    {candidate.name.slice(0, 2).toUpperCase()}
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <h4 className="font-bold text-sm text-slate-900 truncate">
+                                    {candidate.name}
+                                  </h4>
+                                  <p className="text-xs text-slate-500 truncate">
+                                    {partyLabel && (
+                                      <span className="font-semibold" style={{ color: partyColor }}>
+                                        {partyLabel}
+                                      </span>
+                                    )}
+                                    {partyLabel && candidate.department && (
+                                      <span className="mx-1.5 text-slate-400">·</span>
+                                    )}
+                                    <span>{candidate.department}</span>
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingCandidateData({
+                                      positionId: position.id,
+                                      positionTitle: position.title,
+                                      candidate: { ...candidate, agenda: [...(candidate.agenda || [])] },
+                                      isNew: false
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded-full text-xs font-medium text-slate-700 bg-white/85 hover:bg-white border border-slate-200/80 cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => askDeleteCandidate(position.id, candidate)}
+                                  className="p-1.5 rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                  title="Delete Candidate"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {signSrc && (
+                              <div className="relative z-10 flex items-center gap-2.5 pt-2 border-t border-slate-900/5">
+                                <img
+                                  src={signSrc}
+                                  alt={`${candidate.name} sign`}
+                                  referrerPolicy="no-referrer"
+                                  className="w-9 h-9 rounded-xl object-contain bg-white border border-slate-200/80 p-1 shrink-0"
+                                />
+                                <span className="text-[11px] text-slate-600">
+                                  Election sign attached
+                                </span>
+                              </div>
+                            )}
+
+                            {candidate.tagline && (
+                              <p className="relative z-10 text-xs text-slate-600 italic line-clamp-2">
+                                “{candidate.tagline}”
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {/* Add Candidate Card */}
+                      <motion.button
                         type="button"
-                        disabled={isResetting}
-                        onClick={handleResetVotes}
-                        className="flex-1 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-medium"
+                        whileTap={{ scale: 0.97 }}
+                        onClick={() => {
+                          setEditingCandidateData({
+                            positionId: position.id,
+                            positionTitle: position.title,
+                            candidate: {
+                              id: 'cand_' + Date.now(),
+                              name: '',
+                              department: '',
+                              tagline: '',
+                              bio: '',
+                              avatarUrl: '',
+                              partyId: '',
+                              partyName: '',
+                              signUrl: '',
+                              agenda: []
+                            },
+                            isNew: true
+                          });
+                        }}
+                        className="min-h-[112px] rounded-2xl border-2 border-dashed border-slate-300/80 hover:border-slate-900 bg-white/35 hover:bg-white/65 text-slate-700 hover:text-slate-900 flex items-center justify-center gap-2 text-xs font-semibold transition-all cursor-pointer p-4"
                       >
-                        {isResetting ? 'Wiping...' : 'Confirm Reset'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowResetConfirm(false)}
-                        className="py-1.5 px-3 rounded-lg border border-neutral-200 text-xs text-neutral-600"
-                      >
-                        Cancel
-                      </button>
+                        <Plus className="w-4 h-4" />
+                        <span>Add Candidate</span>
+                      </motion.button>
                     </div>
                   </div>
-                )}
+                ))}
               </div>
-            </div>
-          </div>
-        </div>
-      )}
+            )}
+          </motion.div>
+        )}
 
-      {/* ========================================================================= */}
-      {/* MODAL: EDIT POSITION                                                      */}
-      {/* ========================================================================= */}
-      {editingPosition && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/20 backdrop-blur-xs">
-          <div className="bg-white border border-neutral-200 rounded-2xl max-w-md w-full p-5 shadow-lg space-y-4">
-            <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
-              <h3 className="text-sm font-semibold text-neutral-900">
-                {isAddingPosition ? 'Add New Position' : 'Edit Position'}
-              </h3>
-              <button
-                onClick={() => setEditingPosition(null)}
-                className="text-neutral-400 hover:text-neutral-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSavePositionSubmit} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Title
-                </label>
+        {/* ===================================================================== */}
+        {/* TAB 4: ALL BALLOTS                                                    */}
+        {/* ===================================================================== */}
+        {activeTab === 'ballots' && (
+          <motion.div
+            key="tab-ballots"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
-                  required
-                  value={editingPosition.title}
-                  onChange={e => setEditingPosition({ ...editingPosition, title: e.target.value })}
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
+                  placeholder="Search name, Ad No, or code..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="w-full h-10 glass-input rounded-full pl-10 pr-4 text-xs text-slate-900 placeholder-slate-400 focus:outline-none"
                 />
               </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Subtitle
-                </label>
-                <input
-                  type="text"
-                  value={editingPosition.subtitle}
-                  onChange={e => setEditingPosition({ ...editingPosition, subtitle: e.target.value })}
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Description
-                </label>
-                <textarea
-                  rows={2}
-                  value={editingPosition.description}
-                  onChange={e => setEditingPosition({ ...editingPosition, description: e.target.value })}
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900 resize-none"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditingPosition(null)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-600 hover:text-neutral-900"
+                  onClick={handleExportCSV}
+                  className="h-10 px-4 rounded-full glass-tile text-xs font-medium text-slate-700 hover:bg-white flex items-center gap-1.5 cursor-pointer"
                 >
-                  Cancel
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
                 </button>
                 <button
-                  type="submit"
-                  disabled={isSavingPosition}
-                  className="px-4 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800"
+                  type="button"
+                  onClick={handleDownloadPDF}
+                  className="h-10 px-4 rounded-full bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
                 >
-                  {isSavingPosition ? 'Saving...' : 'Save Position'}
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Result PDF</span>
                 </button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* MODAL: EDIT CANDIDATE                                                     */}
-      {/* ========================================================================= */}
-      {editingCandidateData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/20 backdrop-blur-xs">
-          <div className="bg-white border border-neutral-200 rounded-2xl max-w-lg w-full p-5 shadow-lg space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
-              <h3 className="text-sm font-semibold text-neutral-900">
-                {editingCandidateData.isNew ? 'Add Participant' : `Edit ${editingCandidateData.candidate.name}`}
-              </h3>
-              <button
-                onClick={() => setEditingCandidateData(null)}
-                className="text-neutral-400 hover:text-neutral-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
             </div>
 
-            <form onSubmit={handleSaveCandidateSubmit} className="space-y-3">
-              <div className="grid grid-cols-2 gap-2">
+            <div className="glass-panel rounded-[1.75rem] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs min-w-[640px]">
+                  <thead className="bg-slate-900/[0.03] text-slate-600 border-b border-slate-900/5 text-[11px]">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold">#</th>
+                      <th className="py-3 px-4 font-semibold">Voter Name</th>
+                      <th className="py-3 px-4 font-semibold">Ad No</th>
+                      {positions.map((p) => (
+                        <th key={p.id} className="py-3 px-4 font-semibold whitespace-nowrap">
+                          {p.title}
+                        </th>
+                      ))}
+                      <th className="py-3 px-4 font-semibold">Receipt</th>
+                      <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-900/5">
+                    {filteredVotes.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={5 + positions.length}
+                          className="text-center py-10 text-slate-500 text-xs"
+                        >
+                          No ballots recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredVotes.map((v, idx) => (
+                        <tr key={v.id || idx} className="hover:bg-white/50 transition-colors">
+                          <td className="py-3 px-4 text-slate-400 font-mono-tabular">{idx + 1}</td>
+                          <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                            {v.voterName || 'Anonymous'}
+                          </td>
+                          <td className="py-3 px-4 font-mono-tabular text-slate-700 whitespace-nowrap">
+                            {v.adNo || v.voterId || 'N/A'}
+                          </td>
+                          {positions.map((p) => {
+                            const chosen = v.selections?.[p.id];
+                            return (
+                              <td key={p.id} className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                                {chosen?.candidateName ? (
+                                  <span>
+                                    {chosen.candidateName}
+                                    {chosen.partyName && (
+                                      <span className="text-slate-400 ml-1">({chosen.partyName})</span>
+                                    )}
+                                  </span>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td className="py-3 px-4 font-mono-tabular text-slate-500 text-[11px] whitespace-nowrap">
+                            {v.verificationHash}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setEditingBallot({ ...v })}
+                              className="p-1.5 rounded-full text-slate-500 hover:text-slate-900 hover:bg-white cursor-pointer mr-1"
+                              title="Edit Voter"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            {v.id && (
+                              <button
+                                type="button"
+                                onClick={() => askDeleteBallot(v)}
+                                className="p-1.5 rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                title="Delete Ballot"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </motion.div>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 5: SETTINGS & BRANDING                                            */}
+        {/* ===================================================================== */}
+        {activeTab === 'branding' && (
+          <motion.div
+            key="tab-settings"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-4"
+          >
+            <form
+              onSubmit={handleSaveConfigSubmit}
+              className="glass-panel rounded-[2rem] p-5 sm:p-7 space-y-5"
+            >
+              <div className="border-b border-slate-900/5 pb-3">
+                <h2 className="text-base font-bold text-slate-900">
+                  Election Name & Security Settings
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Changes save directly to Firebase and update the live portal immediately.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700 mb-1">
-                    Name
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Website Name
                   </label>
                   <input
                     type="text"
                     required
-                    value={editingCandidateData.candidate.name}
-                    onChange={e => setEditingCandidateData({
-                      ...editingCandidateData,
-                      candidate: { ...editingCandidateData.candidate, name: e.target.value }
-                    })}
-                    className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
+                    value={editingConfig.appName}
+                    onChange={(e) => setEditingConfig({ ...editingConfig, appName: e.target.value })}
+                    placeholder="e.g. HUDA Election 2027"
+                    className="w-full h-11 glass-input rounded-2xl px-4 text-sm text-slate-900 focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700 mb-1">
-                    Department / Class
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Election Title
                   </label>
                   <input
                     type="text"
-                    value={editingCandidateData.candidate.department}
-                    onChange={e => setEditingCandidateData({
-                      ...editingCandidateData,
-                      candidate: { ...editingCandidateData.candidate, department: e.target.value }
-                    })}
-                    className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
+                    required
+                    value={editingConfig.electionTitle}
+                    onChange={(e) =>
+                      setEditingConfig({ ...editingConfig, electionTitle: e.target.value })
+                    }
+                    placeholder="e.g. HUDA Election 2027"
+                    className="w-full h-11 glass-input rounded-2xl px-4 text-sm text-slate-900 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Organization Name
+                  </label>
+                  <input
+                    type="text"
+                    value={editingConfig.organizationName}
+                    onChange={(e) =>
+                      setEditingConfig({ ...editingConfig, organizationName: e.target.value })
+                    }
+                    placeholder="e.g. HUDA Student Union"
+                    className="w-full h-11 glass-input rounded-2xl px-4 text-sm text-slate-900 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Academic Year
+                  </label>
+                  <input
+                    type="text"
+                    value={editingConfig.academicYear}
+                    onChange={(e) =>
+                      setEditingConfig({ ...editingConfig, academicYear: e.target.value })
+                    }
+                    placeholder="e.g. 2027"
+                    className="w-full h-11 glass-input rounded-2xl px-4 text-sm font-mono-tabular text-slate-900 focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Tagline / Slogan
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Announcement Message (Optional)
                 </label>
                 <input
                   type="text"
-                  value={editingCandidateData.candidate.tagline}
-                  onChange={e => setEditingCandidateData({
-                    ...editingCandidateData,
-                    candidate: { ...editingCandidateData.candidate, tagline: e.target.value }
-                  })}
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
+                  value={editingConfig.announcement || ''}
+                  onChange={(e) =>
+                    setEditingConfig({ ...editingConfig, announcement: e.target.value })
+                  }
+                  placeholder="Optional notice displayed above the ballot"
+                  className="w-full h-11 glass-input rounded-2xl px-4 text-sm text-slate-900 focus:outline-none"
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Bio
-                </label>
-                <textarea
-                  rows={2}
-                  value={editingCandidateData.candidate.bio}
-                  onChange={e => setEditingCandidateData({
-                    ...editingCandidateData,
-                    candidate: { ...editingCandidateData.candidate, bio: e.target.value }
-                  })}
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900 resize-none"
-                />
-              </div>
-
-              {/* Photo URL & Presets */}
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Photo URL
-                </label>
-                <div className="flex gap-2 mb-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Admin Username
+                  </label>
                   <input
-                    type="url"
-                    value={editingCandidateData.candidate.avatarUrl}
-                    onChange={e => setEditingCandidateData({
-                      ...editingCandidateData,
-                      candidate: { ...editingCandidateData.candidate, avatarUrl: e.target.value }
-                    })}
-                    className="flex-1 bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900 font-mono"
-                  />
-                  <img
-                    src={editingCandidateData.candidate.avatarUrl}
-                    alt="Preview"
-                    className="w-8 h-8 rounded-lg object-cover border border-neutral-200 shrink-0"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src = PRESET_AVATARS[0];
-                    }}
+                    type="text"
+                    required
+                    value={editingConfig.adminUsername ?? ''}
+                    onChange={(e) =>
+                      setEditingConfig({ ...editingConfig, adminUsername: e.target.value })
+                    }
+                    placeholder="Enter admin username"
+                    className="w-full h-11 glass-input rounded-2xl px-4 text-xs font-mono-tabular text-slate-900 focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {PRESET_AVATARS.map((url, idx) => (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Admin Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={editingConfig.adminPassword ?? ''}
+                    onChange={(e) =>
+                      setEditingConfig({ ...editingConfig, adminPassword: e.target.value })
+                    }
+                    placeholder="Enter admin password"
+                    className="w-full h-11 glass-input rounded-2xl px-4 text-xs font-mono-tabular text-slate-900 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Next-Voter Return PIN
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    required
+                    value={editingConfig.boothPin ?? ''}
+                    onChange={(e) =>
+                      setEditingConfig({
+                        ...editingConfig,
+                        boothPin: e.target.value.replace(/\D/g, '').slice(0, 4)
+                      })
+                    }
+                    placeholder="4-digit PIN"
+                    className="w-full h-11 glass-input rounded-2xl px-4 text-xs font-mono-tabular text-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 flex justify-end border-t border-slate-900/5">
+                <motion.button
+                  type="submit"
+                  whileTap={{ scale: 0.97 }}
+                  disabled={isSavingConfig}
+                  className="h-11 px-6 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer shadow-md"
+                >
+                  {isSavingConfig ? (
+                    <RotateCcw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>Save Settings</span>
+                </motion.button>
+              </div>
+            </form>
+
+            {/* Status & Danger Zone */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="glass-panel rounded-[1.75rem] p-5 sm:p-6 space-y-3">
+                <h3 className="text-sm font-bold text-slate-900">Election Status</h3>
+                <p className="text-xs text-slate-600">
+                  Open, pause, or close voting in real time.
+                </p>
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  {(['active', 'paused', 'closed'] as const).map((st) => (
                     <button
-                      key={idx}
+                      key={st}
                       type="button"
-                      onClick={() => setEditingCandidateData({
-                        ...editingCandidateData,
-                        candidate: { ...editingCandidateData.candidate, avatarUrl: url }
-                      })}
-                      className={`w-7 h-7 rounded-lg overflow-hidden border ${
-                        editingCandidateData.candidate.avatarUrl === url
-                          ? 'border-neutral-900 ring-1 ring-neutral-900'
-                          : 'border-neutral-200 opacity-60 hover:opacity-100'
+                      onClick={() => handleStatusChange(st)}
+                      className={`h-10 text-xs font-semibold rounded-full capitalize transition-colors cursor-pointer ${
+                        config.status === st
+                          ? 'bg-slate-900 text-white shadow-sm'
+                          : 'bg-white/70 hover:bg-white text-slate-700 border border-slate-200/80'
                       }`}
                     >
-                      <img src={url} alt="preset" className="w-full h-full object-cover" />
+                      {st}
                     </button>
                   ))}
                 </div>
               </div>
 
-              {/* Agendas */}
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-medium text-neutral-700">Platform Agendas</label>
+              <div className="glass-panel rounded-[1.75rem] p-5 sm:p-6 space-y-3">
+                <h3 className="text-sm font-bold text-slate-900">Reset All Votes</h3>
+                <p className="text-xs text-slate-600">
+                  Permanently delete all {votes.length} recorded ballots to start a new count.
+                </p>
+                {!showResetConfirm ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      const cur = editingCandidateData.candidate.agenda || [];
-                      setEditingCandidateData({
-                        ...editingCandidateData,
-                        candidate: {
-                          ...editingCandidateData.candidate,
-                          agenda: [...cur, 'Platform pledge']
-                        }
-                      });
-                    }}
-                    className="text-[11px] text-neutral-700 hover:text-neutral-900 font-medium"
+                    onClick={() => setShowResetConfirm(true)}
+                    className="w-full h-10 rounded-full bg-white/80 hover:bg-rose-50 border border-slate-200/80 text-xs font-semibold text-rose-600 transition-colors cursor-pointer"
                   >
-                    + Add item
+                    Reset Votes ({votes.length})
                   </button>
+                ) : (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isResetting}
+                      onClick={handleResetVotes}
+                      className="flex-1 h-10 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {isResetting ? 'Clearing...' : 'Confirm Reset'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowResetConfirm(false)}
+                      className="h-10 px-4 rounded-full bg-white text-slate-700 text-xs font-medium cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ===================================================================== */}
+      {/* MODAL: ADD / EDIT PARTY                                               */}
+      {/* ===================================================================== */}
+      <AnimatePresence>
+        {editingParty && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/25 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              className="glass-panel rounded-[2rem] max-w-md w-full p-6 space-y-5 max-h-[90dvh] overflow-y-auto bg-white/88"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-slate-900/5">
+                <h3 className="text-base font-bold text-slate-900">
+                  {isAddingParty ? 'Add Party' : 'Edit Party'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingParty(null)}
+                  className="p-1.5 rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSavePartySubmit} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Party Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editingParty.name}
+                      onChange={(e) => setEditingParty({ ...editingParty, name: e.target.value })}
+                      placeholder="e.g. Unity Front"
+                      className="w-full h-11 glass-input rounded-2xl px-3.5 text-sm text-slate-900 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Short Code
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={8}
+                      value={editingParty.shortCode || ''}
+                      onChange={(e) =>
+                        setEditingParty({ ...editingParty, shortCode: e.target.value })
+                      }
+                      placeholder="e.g. UF"
+                      className="w-full h-11 glass-input rounded-2xl px-3.5 text-sm font-mono-tabular text-slate-900 focus:outline-none"
+                    />
+                  </div>
                 </div>
 
-                <div className="space-y-1.5 max-h-32 overflow-y-auto">
-                  {editingCandidateData.candidate.agenda?.map((item, idx) => (
-                    <div key={idx} className="flex items-center gap-1.5">
+                {/* Party Graph Color Picker */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Party Color (used in graphs)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {DEFAULT_PARTY_COLORS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => setEditingParty({ ...editingParty, color: hex })}
+                        className={`w-8 h-8 rounded-full transition-transform cursor-pointer ${
+                          editingParty.color === hex
+                            ? 'ring-2 ring-offset-2 ring-slate-900 scale-110'
+                            : 'hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                        aria-label={`Select color ${hex}`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={editingParty.color}
+                      onChange={(e) => setEditingParty({ ...editingParty, color: e.target.value })}
+                      className="w-8 h-8 rounded-full border border-slate-200 cursor-pointer overflow-hidden bg-transparent"
+                      aria-label="Custom party color"
+                    />
+                  </div>
+                </div>
+
+                {/* Party Symbol / Sign Image Upload or URL */}
+                <ImageField
+                  label="Party Symbol / Sign Image"
+                  value={editingParty.symbolUrl || ''}
+                  onChange={(url) => setEditingParty({ ...editingParty, symbolUrl: url })}
+                  aspect="contain"
+                  helperText="Upload PNG/JPG/SVG or paste a link. Used on candidate cards."
+                />
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Description (Optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editingParty.description || ''}
+                    onChange={(e) =>
+                      setEditingParty({ ...editingParty, description: e.target.value })
+                    }
+                    placeholder="Short motto or overview"
+                    className="w-full glass-input rounded-2xl p-3.5 text-xs text-slate-900 focus:outline-none resize-none"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingParty(null)}
+                    className="h-10 px-4 rounded-full text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingParty}
+                    className="h-10 px-5 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer shadow-sm"
+                  >
+                    {isSavingParty ? 'Saving...' : 'Save Party'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ===================================================================== */}
+      {/* MODAL: ADD / EDIT POSITION                                            */}
+      {/* ===================================================================== */}
+      <AnimatePresence>
+        {editingPosition && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/25 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              className="glass-panel rounded-[2rem] max-w-md w-full p-6 space-y-5 bg-white/88"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-slate-900/5">
+                <h3 className="text-base font-bold text-slate-900">
+                  {isAddingPosition ? 'Add Position' : 'Edit Position'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingPosition(null)}
+                  className="p-1.5 rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSavePositionSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Position Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingPosition.title}
+                    onChange={(e) =>
+                      setEditingPosition({ ...editingPosition, title: e.target.value })
+                    }
+                    placeholder="e.g. President"
+                    className="w-full h-11 glass-input rounded-2xl px-3.5 text-sm text-slate-900 focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Subtitle (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={editingPosition.subtitle}
+                      onChange={(e) =>
+                        setEditingPosition({ ...editingPosition, subtitle: e.target.value })
+                      }
+                      placeholder="Short role subtitle"
+                      className="w-full h-11 glass-input rounded-2xl px-3.5 text-xs text-slate-900 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Order
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={editingPosition.order}
+                      onChange={(e) =>
+                        setEditingPosition({
+                          ...editingPosition,
+                          order: Math.max(1, Number(e.target.value) || 1)
+                        })
+                      }
+                      className="w-full h-11 glass-input rounded-2xl px-3.5 text-sm font-mono-tabular text-slate-900 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Description (Optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editingPosition.description}
+                    onChange={(e) =>
+                      setEditingPosition({ ...editingPosition, description: e.target.value })
+                    }
+                    placeholder="Brief description of this position"
+                    className="w-full glass-input rounded-2xl p-3.5 text-xs text-slate-900 focus:outline-none resize-none"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingPosition(null)}
+                    className="h-10 px-4 rounded-full text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingPosition}
+                    className="h-10 px-5 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer shadow-sm"
+                  >
+                    {isSavingPosition ? 'Saving...' : 'Save Position'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ===================================================================== */}
+      {/* MODAL: ADD / EDIT CANDIDATE (PARTY + ELECTION SIGN IMAGE + PHOTO)     */}
+      {/* ===================================================================== */}
+      <AnimatePresence>
+        {editingCandidateData && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/25 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              className="glass-panel rounded-[2rem] max-w-lg w-full p-6 space-y-5 max-h-[92dvh] overflow-y-auto bg-white/90"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-slate-900/5">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {editingCandidateData.isNew ? 'Add Candidate' : 'Edit Candidate'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {editingCandidateData.positionTitle}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingCandidateData(null)}
+                  className="p-1.5 rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveCandidateSubmit} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Candidate Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editingCandidateData.candidate.name}
+                      onChange={(e) =>
+                        setEditingCandidateData({
+                          ...editingCandidateData,
+                          candidate: { ...editingCandidateData.candidate, name: e.target.value }
+                        })
+                      }
+                      placeholder="Full name"
+                      className="w-full h-11 glass-input rounded-2xl px-3.5 text-sm text-slate-900 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Class / Department
+                    </label>
+                    <input
+                      type="text"
+                      value={editingCandidateData.candidate.department}
+                      onChange={(e) =>
+                        setEditingCandidateData({
+                          ...editingCandidateData,
+                          candidate: {
+                            ...editingCandidateData.candidate,
+                            department: e.target.value
+                          }
+                        })
+                      }
+                      placeholder="e.g. BA Economics, Year 3"
+                      className="w-full h-11 glass-input rounded-2xl px-3.5 text-xs text-slate-900 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Party Selection & Custom Party Name */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Select Party
+                    </label>
+                    <select
+                      value={editingCandidateData.candidate.partyId || ''}
+                      onChange={(e) => {
+                        const selectedId = e.target.value;
+                        const found = parties.find((p) => p.id === selectedId);
+                        setEditingCandidateData({
+                          ...editingCandidateData,
+                          candidate: {
+                            ...editingCandidateData.candidate,
+                            partyId: selectedId,
+                            partyName: found ? found.name : editingCandidateData.candidate.partyName || '',
+                            signUrl:
+                              editingCandidateData.candidate.signUrl ||
+                              (found?.symbolUrl ? found.symbolUrl : '')
+                          }
+                        });
+                      }}
+                      className="w-full h-11 glass-input rounded-2xl px-3.5 text-xs text-slate-900 focus:outline-none cursor-pointer"
+                    >
+                      <option value="">Independent / Custom</option>
+                      {parties.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Party Name
+                    </label>
+                    <input
+                      type="text"
+                      value={editingCandidateData.candidate.partyName || ''}
+                      onChange={(e) =>
+                        setEditingCandidateData({
+                          ...editingCandidateData,
+                          candidate: {
+                            ...editingCandidateData.candidate,
+                            partyName: e.target.value
+                          }
+                        })
+                      }
+                      placeholder="e.g. Unity Front"
+                      className="w-full h-11 glass-input rounded-2xl px-3.5 text-xs text-slate-900 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Candidate Sign / Symbol Image Upload or URL */}
+                <div className="pt-2 border-t border-slate-900/5 space-y-4">
+                  <ImageField
+                    label="Candidate Sign / Symbol Image"
+                    value={editingCandidateData.candidate.signUrl || ''}
+                    onChange={(url) =>
+                      setEditingCandidateData({
+                        ...editingCandidateData,
+                        candidate: { ...editingCandidateData.candidate, signUrl: url }
+                      })
+                    }
+                    aspect="contain"
+                    helperText="Upload the election symbol image (PNG/JPG/SVG) or paste an image link."
+                  />
+
+                  <ImageField
+                    label="Candidate Photo"
+                    value={editingCandidateData.candidate.avatarUrl || ''}
+                    onChange={(url) =>
+                      setEditingCandidateData({
+                        ...editingCandidateData,
+                        candidate: { ...editingCandidateData.candidate, avatarUrl: url }
+                      })
+                    }
+                    aspect="cover"
+                    helperText="Optional portrait photo. Initials appear if left empty."
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Tagline / Slogan (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingCandidateData.candidate.tagline}
+                    onChange={(e) =>
+                      setEditingCandidateData({
+                        ...editingCandidateData,
+                        candidate: { ...editingCandidateData.candidate, tagline: e.target.value }
+                      })
+                    }
+                    placeholder="Short campaign slogan"
+                    className="w-full h-10 glass-input rounded-2xl px-3.5 text-xs text-slate-900 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Bio (Optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editingCandidateData.candidate.bio}
+                    onChange={(e) =>
+                      setEditingCandidateData({
+                        ...editingCandidateData,
+                        candidate: { ...editingCandidateData.candidate, bio: e.target.value }
+                      })
+                    }
+                    placeholder="Short candidate bio"
+                    className="w-full glass-input rounded-2xl p-3.5 text-xs text-slate-900 focus:outline-none resize-none"
+                  />
+                </div>
+
+                {/* Agenda items */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-700">
+                      Agenda Points (Optional)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingCandidateData({
+                          ...editingCandidateData,
+                          candidate: {
+                            ...editingCandidateData.candidate,
+                            agenda: [...(editingCandidateData.candidate.agenda || []), '']
+                          }
+                        })
+                      }
+                      className="text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
+                    >
+                      + Add item
+                    </button>
+                  </div>
+                  {(editingCandidateData.candidate.agenda || []).map((item, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
                       <input
                         type="text"
                         value={item}
-                        onChange={e => {
+                        onChange={(e) => {
                           const updated = [...editingCandidateData.candidate.agenda];
                           updated[idx] = e.target.value;
                           setEditingCandidateData({
@@ -1220,112 +1953,174 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             candidate: { ...editingCandidateData.candidate, agenda: updated }
                           });
                         }}
-                        className="flex-1 bg-white border border-neutral-200 rounded-lg px-2.5 py-1 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
+                        placeholder={`Point ${idx + 1}`}
+                        className="flex-1 h-9 glass-input rounded-full px-3.5 text-xs text-slate-900 focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => {
-                          const updated = editingCandidateData.candidate.agenda.filter((_, i) => i !== idx);
+                          const updated = editingCandidateData.candidate.agenda.filter(
+                            (_, i) => i !== idx
+                          );
                           setEditingCandidateData({
                             ...editingCandidateData,
                             candidate: { ...editingCandidateData.candidate, agenda: updated }
                           });
                         }}
-                        className="text-neutral-400 hover:text-neutral-700 p-1"
+                        className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   ))}
                 </div>
-              </div>
 
-              <div className="pt-2 flex justify-end gap-2 border-t border-neutral-100">
-                <button
-                  type="button"
-                  onClick={() => setEditingCandidateData(null)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-600 hover:text-neutral-900"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingCandidate}
-                  className="px-4 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800"
-                >
-                  {isSavingCandidate ? 'Saving...' : 'Save Participant'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+                <div className="flex justify-end gap-2 pt-3 border-t border-slate-900/5">
+                  <button
+                    type="button"
+                    onClick={() => setEditingCandidateData(null)}
+                    className="h-10 px-4 rounded-full text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingCandidate}
+                    className="h-10 px-5 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer shadow-sm"
+                  >
+                    {isSavingCandidate ? 'Saving...' : 'Save Candidate'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* ========================================================================= */}
-      {/* MODAL: EDIT BALLOT                                                        */}
-      {/* ========================================================================= */}
-      {editingBallot && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/20 backdrop-blur-xs">
-          <div className="bg-white border border-neutral-200 rounded-2xl max-w-sm w-full p-5 shadow-lg space-y-4">
-            <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
-              <h3 className="text-sm font-semibold text-neutral-900">
-                Edit Voter Information
-              </h3>
-              <button
-                onClick={() => setEditingBallot(null)}
-                className="text-neutral-400 hover:text-neutral-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveBallotSubmit} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Full Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingBallot.voterName}
-                  onChange={e => setEditingBallot({ ...editingBallot, voterName: e.target.value })}
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">
-                  Admission Number (Ad No)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingBallot.adNo}
-                  onChange={e => setEditingBallot({ ...editingBallot, adNo: e.target.value })}
-                  className="w-full bg-white border border-neutral-200 rounded-xl px-3 py-2 text-xs text-neutral-900 font-mono focus:outline-none focus:border-neutral-900"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2 border-t border-neutral-100">
+      {/* ===================================================================== */}
+      {/* MODAL: EDIT BALLOT                                                    */}
+      {/* ===================================================================== */}
+      <AnimatePresence>
+        {editingBallot && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/25 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              className="glass-panel rounded-[2rem] max-w-sm w-full p-6 space-y-4 bg-white/90"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-slate-900/5">
+                <h3 className="text-base font-bold text-slate-900">Edit Voter Info</h3>
                 <button
                   type="button"
                   onClick={() => setEditingBallot(null)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-600 hover:text-neutral-900"
+                  className="p-1.5 rounded-full text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveBallotSubmit} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingBallot.voterName}
+                    onChange={(e) =>
+                      setEditingBallot({ ...editingBallot, voterName: e.target.value })
+                    }
+                    className="w-full h-11 glass-input rounded-2xl px-3.5 text-sm text-slate-900 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Admission Number
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingBallot.adNo}
+                    onChange={(e) =>
+                      setEditingBallot({ ...editingBallot, adNo: e.target.value })
+                    }
+                    className="w-full h-11 glass-input rounded-2xl px-3.5 text-sm font-mono-tabular text-slate-900 focus:outline-none"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingBallot(null)}
+                    className="h-10 px-4 rounded-full text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingBallot}
+                    className="h-10 px-5 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {isSavingBallot ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ===================================================================== */}
+      {/* MODAL: IN-APP CONFIRM DIALOG (No window.confirm)                      */}
+      {/* ===================================================================== */}
+      <AnimatePresence>
+        {confirmDialog && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/25 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 12 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+              className="glass-panel rounded-[2rem] max-w-sm w-full p-6 space-y-4 bg-white/92"
+            >
+              <div className="space-y-1.5">
+                <h3 className="text-base font-bold text-slate-900">{confirmDialog.title}</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">{confirmDialog.message}</p>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isConfirmBusy}
+                  onClick={() => setConfirmDialog(null)}
+                  className="h-10 px-4 rounded-full text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
-                  type="submit"
-                  disabled={isSavingBallot}
-                  className="px-4 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800"
+                  type="button"
+                  disabled={isConfirmBusy}
+                  onClick={runConfirmAction}
+                  className="h-10 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer shadow-sm"
                 >
-                  {isSavingBallot ? 'Saving...' : 'Save in Firebase'}
+                  {isConfirmBusy ? 'Working...' : confirmDialog.confirmLabel}
                 </button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

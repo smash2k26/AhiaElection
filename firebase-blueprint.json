@@ -15,7 +15,7 @@
         },
         "selections": {
           "type": "object",
-          "description": "Map of position IDs to selected candidate ID and name"
+          "description": "Map of position IDs to selected candidate ID, name, and party"
         },
         "submittedAt": {
           "type": "number",
@@ -27,6 +27,20 @@
         }
       },
       "required": ["voterName", "adNo", "selections", "submittedAt", "verificationHash"]
+    },
+    "Party": {
+      "title": "Party",
+      "description": "A student party, panel, or coalition participating in the election",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "shortCode": { "type": "string" },
+        "color": { "type": "string" },
+        "symbolUrl": { "type": "string" },
+        "description": { "type": "string" }
+      },
+      "required": ["id", "name", "color"]
     },
     "Position": {
       "title": "Position",
@@ -53,6 +67,7 @@
         "academicYear": { "type": "string" },
         "adminUsername": { "type": "string" },
         "adminPassword": { "type": "string" },
+        "boothPin": { "type": "string" },
         "status": { "type": "string", "enum": ["active", "paused", "closed"] }
       },
       "required": ["appName", "electionTitle", "status"]
@@ -62,6 +77,10 @@
     "/votes/{voteId}": {
       "schema": "Vote",
       "description": "Collection of all cast ballots"
+    },
+    "/parties/{partyId}": {
+      "schema": "Party",
+      "description": "Election parties, panels, and symbols"
     },
     "/positions/{positionId}": {
       "schema": "Position",

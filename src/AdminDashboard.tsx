@@ -1304,7 +1304,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onChange={(e) =>
                       setEditingConfig({ ...editingConfig, academicYear: e.target.value })
                     }
-                    placeholder="e.g. 2027"
+                    placeholder="e.g. 2027-2028"
                     className="w-full h-11 glass-input rounded-2xl px-4 text-sm font-mono-tabular text-slate-900 focus:outline-none"
                   />
                 </div>

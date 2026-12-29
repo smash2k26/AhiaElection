@@ -63,6 +63,9 @@ export async function initializeElectionData(): Promise<void> {
       if (data.organizationName && oldNameRegex.test(data.organizationName)) {
         updates.organizationName = 'HUDA Student Union';
       }
+      if (!data.academicYear || /2026\s*[-–/]\s*2027|^2026$/.test(String(data.academicYear))) {
+        updates.academicYear = '2027-2028';
+      }
       if (!data.adminUsername || data.adminUsername === 'adminhuda') {
         updates.adminUsername = 'hudacore2027';
       }
@@ -198,6 +201,10 @@ export function subscribeToConfig(callback: (config: ElectionConfig) => void) {
               data.organizationName && oldNameRegex.test(data.organizationName)
                 ? 'HUDA Student Union'
                 : data.organizationName || DEFAULT_CONFIG.organizationName,
+            academicYear:
+              !data.academicYear || /2026\s*[-–/]\s*2027|^2026$/.test(String(data.academicYear))
+                ? '2027-2028'
+                : data.academicYear,
             adminUsername:
               !data.adminUsername || data.adminUsername === 'adminhuda'
                 ? 'hudacore2027'

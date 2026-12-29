@@ -81,7 +81,7 @@ export const DEFAULT_CONFIG: ElectionConfig = {
   appName: 'HUDA Election 2027',
   electionTitle: 'HUDA Election 2027',
   organizationName: 'HUDA Student Union',
-  academicYear: '2027',
+  academicYear: '2027-2028',
   status: 'active',
   allowMultipleSubmissionsPerDevice: false,
   announcement: '',

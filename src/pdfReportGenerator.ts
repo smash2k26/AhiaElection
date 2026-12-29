@@ -621,7 +621,7 @@ export function downloadFullElectionResultsPDF(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.8);
   doc.text(
-    `${(config.organizationName || 'HUDA STUDENT UNION').toUpperCase()}  ·  ACADEMIC YEAR ${config.academicYear || '2027'}`,
+    `${(config.organizationName || 'HUDA STUDENT UNION').toUpperCase()}  ·  ACADEMIC YEAR ${config.academicYear || '2027-2028'}`,
     margin + 7,
     y + 9.5
   );
